@@ -27,6 +27,13 @@ def buscar_archivo_candidato(config: Optional[AppConfig] = None) -> Optional[str
     for ruta in rutas_candidatas:
         if ruta.is_file():
             return str(ruta)
+    candidatos = sorted((cfg.root_dir / "data" / "raw" / "senamhi").glob("*.csv"))
+    if not candidatos:
+        candidatos = sorted((cfg.root_dir / "data" / "processed" / "senamhi").glob("*.csv"))
+    if len(candidatos) == 1:
+        return str(candidatos[0])
+    if len(candidatos) > 1:
+        raise ValueError("Hay varios CSV de SENAMHI; indique uno con --archivo.")
     return None
 
 

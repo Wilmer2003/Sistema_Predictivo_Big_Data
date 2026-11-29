@@ -137,10 +137,12 @@ def ejecutar_pipeline_completo(
     if run_ingestion:
         from src.ingestion.cargar_ira import cargar_ira
         from src.ingestion.cargar_senamhi import cargar_senamhi
+        from src.ingestion.cargar_malaria import cargar_malaria
 
         logger.info("\n--- [FASE 1: BRONZE - INGESTA DE LOTES] ---")
         try:
             cargar_ira(force=force_ingest, config=cfg)
+            cargar_malaria(force=force_ingest, config=cfg)
             cargar_senamhi(force=force_ingest, config=cfg)
             if cfg.is_aws:
                 audit.publish_snapshot("bronze")
