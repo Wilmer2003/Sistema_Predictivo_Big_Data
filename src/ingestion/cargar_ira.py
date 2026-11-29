@@ -26,6 +26,14 @@ def buscar_archivo_candidato(config: Optional[AppConfig] = None) -> Optional[str
     for ruta in rutas_candidatas:
         if ruta.is_file():
             return str(ruta)
+    # Los nombres compartidos por Drive suelen llevar sufijos como "(1)".
+    candidatos = sorted((cfg.root_dir / "data" / "raw" / "ira").glob("*.csv"))
+    if not candidatos:
+        candidatos = sorted((cfg.root_dir / "data" / "processed" / "ira").glob("*.csv"))
+    if len(candidatos) == 1:
+        return str(candidatos[0])
+    if len(candidatos) > 1:
+        raise ValueError("Hay varios CSV de IRA; indique uno con --archivo.")
     return None
 
 
