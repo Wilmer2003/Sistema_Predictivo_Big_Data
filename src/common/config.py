@@ -120,6 +120,15 @@ class AppConfig:
     postgres: PostgresConfig = field(default_factory=PostgresConfig)
     spark: SparkSettings = field(default_factory=SparkSettings)
     run_id: str = field(default_factory=lambda: os.getenv("PIPELINE_RUN_ID") or uuid4().hex)
+    aws_prefix: str = ""
+    isolate_run: bool = False
+
+    def object_key(self, key: str) -> str:
+        return "/".join(part for part in (self.aws_prefix, key) if part)
+
+    def run_storage_path(self, layer: str) -> str:
+        key = f"runs/{self.run_id}/{layer}" if self.isolate_run else layer
+        return f"s3://{self.s3_bucket}/{self.object_key(key)}"
 
     @property
     def is_aws(self) -> bool:
@@ -140,7 +149,7 @@ class AppConfig:
         if self.is_aws:
             if not self.s3_bucket:
                 raise ValueError("S3_BUCKET debe estar configurado cuando PIPELINE_ENV='aws'")
-            return f"s3://{self.s3_bucket}/bronze"
+            return f"s3://{self.s3_bucket}/{self.object_key('bronze')}"
         base = Path(self.data_dir_override) if self.data_dir_override else self.root_dir / "data"
         return str((base / "raw").resolve()).replace("\\", "/")
 
@@ -150,7 +159,7 @@ class AppConfig:
         if self.is_aws:
             if not self.s3_bucket:
                 raise ValueError("S3_BUCKET debe estar configurado cuando PIPELINE_ENV='aws'")
-            return f"s3://{self.s3_bucket}/silver"
+            return self.run_storage_path("silver")
         base = Path(self.data_dir_override) if self.data_dir_override else self.root_dir / "data"
         return str((base / "processed").resolve()).replace("\\", "/")
 
@@ -160,7 +169,7 @@ class AppConfig:
         if self.is_aws:
             if not self.s3_bucket:
                 raise ValueError("S3_BUCKET debe estar configurado cuando PIPELINE_ENV='aws'")
-            return f"s3://{self.s3_bucket}/gold"
+            return self.run_storage_path("gold")
         base = Path(self.data_dir_override) if self.data_dir_override else self.root_dir / "data"
         return str((base / "curated").resolve()).replace("\\", "/")
 
@@ -170,7 +179,7 @@ class AppConfig:
         if self.is_aws:
             if not self.s3_bucket:
                 raise ValueError("S3_BUCKET debe estar configurado cuando PIPELINE_ENV='aws'")
-            return f"s3://{self.s3_bucket}/modelos"
+            return self.run_storage_path("modelos")
         return str((self.root_dir / "results" / "modelos").resolve()).replace("\\", "/")
 
     @property

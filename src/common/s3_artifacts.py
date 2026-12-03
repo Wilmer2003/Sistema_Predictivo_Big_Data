@@ -21,6 +21,7 @@ def put_json(config: AppConfig, key: str, payload: dict, *, immutable: bool = Fa
 
     body = json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2).encode("utf-8")
     s3 = boto3.client("s3", region_name=config.aws_region)
+    key = config.object_key(key)
     args = {"Bucket": config.s3_bucket, "Key": key}
     try:
         conditions = {"IfNoneMatch": "*"} if immutable else {}

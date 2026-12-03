@@ -77,6 +77,18 @@ def crear_tablas_postgres(config: Optional[AppConfig] = None) -> bool:
         return False
 
 
+def insertar_filas_serving(cursor, df: "DataFrame", esquema: str, tabla: str) -> None:
+    from psycopg2 import sql
+    from psycopg2.extras import execute_values
+
+    consulta = sql.SQL("INSERT INTO {} ({}) VALUES %s ON CONFLICT ({}) DO NOTHING").format(
+        sql.Identifier(esquema, tabla),
+        sql.SQL(", ").join(map(sql.Identifier, df.columns)),
+        sql.SQL(", ").join(map(sql.Identifier, CLAVES_SERVING[tabla])),
+    )
+    execute_values(cursor, consulta, df.toLocalIterator(), page_size=1000)
+
+
 def cargar_dataframe_a_postgres(
     df: "DataFrame",
     nombre_tabla: str,
@@ -88,19 +100,10 @@ def cargar_dataframe_a_postgres(
     pg = cfg.postgres
 
     try:
-        from psycopg2 import sql
-        from psycopg2.extras import execute_values
-
         if modo != "append":
             raise ValueError("Serving admite únicamente el modo append idempotente.")
-        claves = CLAVES_SERVING[nombre_tabla]
-        consulta = sql.SQL("INSERT INTO {} ({}) VALUES %s ON CONFLICT ({}) DO NOTHING").format(
-            sql.Identifier(pg.schema, nombre_tabla),
-            sql.SQL(", ").join(map(sql.Identifier, df.columns)),
-            sql.SQL(", ").join(map(sql.Identifier, claves)),
-        )
         with postgres_cursor(_conectar(pg)) as cur:
-            execute_values(cur, consulta, df.toLocalIterator(), page_size=1000)
+            insertar_filas_serving(cur, df, pg.schema, nombre_tabla)
         logger.info("Tabla '%s' cargada correctamente en PostgreSQL.", nombre_tabla)
         return True
     except Exception:

@@ -24,19 +24,25 @@ DEFAULT_FEATURE_COLS = [
     "precipitacion_total_lag2",
     "precipitacion_total_lag3",
     "dias_con_lluvia_lag1",
-    # Tendencias y deltas climáticos
-    "temp_media_promedio_media_movil_3s",
-    "delta_temp_media_promedio_1s",
     # Lags autorregresivos de morbilidad
     "ira_total_menores_5_lag1",
     "ira_total_menores_5_lag2",
     "ira_total_menores_5_lag3",
-    "ira_total_menores_5_media_movil_3s",
-    "delta_ira_total_menores_5_1s",
 ]
 
 TARGET_COL_IRA = "ira_total_menores_5"
 TARGET_COL_MALARIA = "malaria_casos_total"
+
+
+def validar_features_sin_fuga(target_col: str, feature_cols: List[str]) -> None:
+    invalidas = [
+        feature for feature in feature_cols
+        if feature == target_col
+        or feature.startswith(f"{target_col}_media_movil_")
+        or feature.startswith(f"delta_{target_col}_")
+    ]
+    if invalidas:
+        raise ValueError(f"Predictores con fuga de {target_col}: {invalidas}")
 
 
 def preparar_features_df(
@@ -59,19 +65,22 @@ def preparar_features_df(
     from pyspark.sql.functions import col
 
     cols = feature_cols or DEFAULT_FEATURE_COLS
-    cols_existentes = [c for c in cols if c in df.columns]
+    validar_features_sin_fuga(target_col, cols)
+    faltantes = set(cols + [target_col]) - set(df.columns)
+    if faltantes:
+        raise ValueError(f"Faltan columnas de modelado: {sorted(faltantes)}")
 
     if target_col not in df.columns:
         raise ValueError(f"Variable objetivo '{target_col}' no encontrada en el DataFrame.")
 
     # Asegurar que no haya nulos en las columnas clave del modelo
-    cols_a_validar = cols_existentes + [target_col]
+    cols_a_validar = cols + [target_col]
     df_clean = df.dropna(subset=cols_a_validar)
 
     logger.info(
         "Preparado dataset para modelado. Registros válidos: %d con %d features.",
         df_clean.count(),
-        len(cols_existentes),
+        len(cols),
     )
     return df_clean
 
@@ -79,6 +88,7 @@ def preparar_features_df(
 def construir_pipeline_mllib(
     feature_cols: Optional[List[str]] = None,
     output_features_col: str = "features",
+    target_col: str = TARGET_COL_IRA,
 ) -> "Pipeline":
     """
     Construye las etapas del pipeline de PySpark MLlib:
@@ -96,6 +106,7 @@ def construir_pipeline_mllib(
     from pyspark.ml.feature import VectorAssembler, StandardScaler
 
     cols = feature_cols or DEFAULT_FEATURE_COLS
+    validar_features_sin_fuga(target_col, cols)
 
     assembler = VectorAssembler(
         inputCols=cols,

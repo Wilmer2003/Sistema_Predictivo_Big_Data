@@ -34,7 +34,7 @@ COLUMNAS_CONTEO_IRA = [
 ]
 
 
-def transformar_datos_ira(df: DataFrame) -> DataFrame:
+def transformar_datos_ira(df: DataFrame, *, ultima_semana_2024: int = 26) -> DataFrame:
     """
     Aplica todas las transformaciones de limpieza y validación sobre el DataFrame de IRA.
 
@@ -77,7 +77,7 @@ def transformar_datos_ira(df: DataFrame) -> DataFrame:
         (col("Ano") <= ANIO_FINAL) &
         (col("Semana_Epidemiologica") >= 1) &
         (col("Semana_Epidemiologica") <= 53) &
-        ((col("Ano") < 2024) | ((col("Ano") == 2024) & (col("Semana_Epidemiologica") <= 26)))
+        ((col("Ano") < 2024) | ((col("Ano") == 2024) & (col("Semana_Epidemiologica") <= ultima_semana_2024)))
     )
 
     # 8. Deduplicación por clave de negocio

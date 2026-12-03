@@ -271,13 +271,16 @@ class BatchControlManager:
         for batch in self.get_pending_batches(source):
             self.update_batch_status(batch.file_hash, "PROCESSED_SILVER")
 
-    def publish_snapshot(self, stage: str) -> str:
+    def publish_snapshot(self, stage: str, *, file_hash: Optional[str] = None) -> str:
         """Publica una lectura consistente del registro de RDS."""
-        if not self.config.is_aws or stage not in {"bronze", "silver", "gold", "recovery"}:
+        if not self.config.is_aws or stage not in {"bronze", "silver", "gold", "published", "recovery"}:
             raise ValueError("El snapshot requiere modo AWS y una etapa conocida.")
         run_id = validate_run_id(self.config.run_id)
         with postgres_cursor(self._get_db_connection()) as cur:
-            cur.execute("SELECT row_to_json(l) FROM public.lotes l ORDER BY ingest_timestamp, batch_id")
+            if file_hash is None:
+                cur.execute("SELECT row_to_json(l) FROM public.lotes l ORDER BY ingest_timestamp, batch_id")
+            else:
+                cur.execute("SELECT row_to_json(l) FROM public.lotes l WHERE file_hash = %s", (file_hash,))
             batches = [row[0] for row in cur.fetchall()]
         uri = put_json(self.config, f"control/runs/{run_id}/{stage}/batch_control.json", {
             "run_id": run_id,
