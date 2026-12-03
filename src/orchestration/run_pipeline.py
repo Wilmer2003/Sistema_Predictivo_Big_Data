@@ -251,7 +251,21 @@ def main():
     parser.add_argument("--serving", action="store_true", help="Ejecutar solo carga a Amazon RDS / PostgreSQL.")
     parser.add_argument("--force", action="store_true", help="Forzar reingesta de archivos omitiendo SHA-256.")
     parser.add_argument("--emr", action="store_true", help="Lanzar las fases de procesamiento Spark al clúster de Amazon EMR.")
+    parser.add_argument("--ira-s3-key", help="Clave del único CSV IRA en entrada/ira/.")
+    parser.add_argument("--ira-s3-version-id", help="Versión de S3 notificada para el CSV IRA.")
     args = parser.parse_args()
+
+    if args.ira_s3_key is not None or args.ira_s3_version_id is not None:
+        if not (args.ira_s3_key and args.ira_s3_version_id):
+            parser.error("Indica la clave y versión del CSV IRA.")
+        if args.all or args.ingest or args.force or args.emr:
+            parser.error("El modo IRA S3 se ejecuta en el driver y controla su propia ingesta.")
+        if not (args.silver and args.gold and args.model and args.serving):
+            parser.error("El modo IRA S3 requiere --silver --gold --model --serving.")
+        from src.orchestration.run_ira_event import run_ira_event
+
+        run_ira_event(get_config(), args.ira_s3_key, args.ira_s3_version_id)
+        return
 
     if not (args.ingest or args.silver or args.gold or args.model or args.serving):
         exito = ejecutar_pipeline_completo(force_ingest=args.force, submit_to_emr=args.emr)

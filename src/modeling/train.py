@@ -59,6 +59,8 @@ def entrenar_modelo_predictivo(
     split_year: int = 2022,
     model_name: str = "rf_ira_model",
     config: Optional[AppConfig] = None,
+    *,
+    persistir: bool = True,
 ) -> Tuple["PipelineModel", Dict[str, Any]]:
     """
     Entrena un pipeline completo de PySpark MLlib y lo evalúa contra el baseline de persistencia.
@@ -87,7 +89,7 @@ def entrenar_modelo_predictivo(
     train_df, test_df = division_temporal_train_test(df_clean, split_year=split_year)
 
     # 1. Pipeline de preparación de características
-    pipeline_prep = construir_pipeline_mllib()
+    pipeline_prep = construir_pipeline_mllib(target_col=target_col)
 
     # 2. Instanciar estimador según tipo solicitado
     if tipo_modelo.lower() == "gbt":
@@ -153,6 +155,7 @@ def entrenar_modelo_predictivo(
         "timestamp_evaluacion": datetime.now(timezone.utc).isoformat(),
         "modelo": tipo_modelo,
         "target": target_col,
+        "features": DEFAULT_FEATURE_COLS,
         "split_temporal": {"train_max_year": split_year, "test_min_year": split_year + 1},
         "metricas_modelo": {"rmse": rmse, "mae": mae, "r2": r2},
         "metricas_baseline_persistencia": baseline_metrics,
@@ -170,6 +173,9 @@ def entrenar_modelo_predictivo(
     logger.info("Baseline    -> RMSE: %.4f | MAE: %.4f | R2: %.4f", base_rmse, base_mae, baseline_metrics["r2"])
     logger.info("Mejora RMSE -> %.2f%% (Supera al baseline: %s)", mejora_rmse_pct, rmse < base_rmse)
     logger.info("==================================================")
+
+    if not persistir:
+        return model, reporte
 
     if cfg.is_aws:
         from src.serving.metricas import persistir_metricas_aws

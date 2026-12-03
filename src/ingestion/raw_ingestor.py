@@ -86,7 +86,7 @@ def ingest_raw_file(
         import boto3
 
         # La misma entrada usa la misma clave aunque se reintente otro día.
-        s3_key = f"bronze/{source_clean}/sha256={file_hash}/lote.csv"
+        s3_key = cfg.object_key(f"bronze/{source_clean}/sha256={file_hash}/lote.csv")
         dest_path = f"s3://{cfg.s3_bucket}/{s3_key}"
         logger.info("Subiendo archivo a Amazon S3: %s", dest_path)
         boto3.client("s3", region_name=cfg.aws_region).upload_file(str(input_path), cfg.s3_bucket, s3_key)
