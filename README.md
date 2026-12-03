@@ -620,3 +620,83 @@ Proyecto del Programa de Estudio de Ingeniería de Computación y Sistemas (UPAO
 Las instrucciones para instalar la corrección sin volver a correr el pipeline,
 recuperar artefactos y cambiar las fuentes de Power BI están en la
 [guía de auditoría y métricas en AWS](docs/arquitectura/aws_auditoria_metricas.md).
+
+---
+
+## 10. Evidencias de ejecución en AWS
+
+Estas capturas documentan la ejecución exitosa de IRA V2 del 3 de diciembre de 2026. Se procesó el lote histórico parcial de 2024 SE 26 mediante un **replay del evento S3 original invocando Lambda**. El step terminó en `COMPLETED` y el lote quedó en `PUBLISHED`. Los valores de SE 27 son pronósticos del modelo para el lote histórico.
+
+La próxima demostración mediante **carga directa de un CSV nuevo en S3** es una validación separada y sigue pendiente. Si esa demostración utiliza datos sintéticos, sus resultados se identificarán como sintéticos y se presentarán por separado.
+
+### 01. Clúster EMR disponible
+
+La consulta de estado muestra el clúster en `WAITING`, listo para recibir el step.
+
+![Clúster EMR disponible](docs/evidencias/01_emr_activo.png)
+
+### 02. Desencadenador S3 configurado
+
+La consola confirma la asociación del bucket con Lambda. Esta captura acredita la configuración del desencadenador.
+
+![Desencadenador S3 configurado](docs/evidencias/02_lambda_s3.png)
+
+### 03. Artefactos V2 publicados
+
+La terminal muestra los archivos bajo `scripts/ira-evento-v2/` y la actualización exitosa de Lambda.
+
+![Artefactos V2 publicados](docs/evidencias/03_despliegue_v2.png)
+
+### 04. Validación del CSV y replay
+
+Se verifica el SHA-256 del archivo histórico parcial `IRA_2024_SE26.csv` y se invoca Lambda reproduciendo el evento de la versión original en S3. Lambda devuelve el step y el identificador de corrida.
+
+![Validación del CSV y replay](docs/evidencias/04_validacion_dataset.png)
+
+### 05. Step en ejecución
+
+El step de esa corrida aparece en estado `RUNNING` en Amazon EMR.
+
+![Step en ejecución](docs/evidencias/05_pipeline_running.png)
+
+### 06. Step finalizado
+
+El mismo step termina en `COMPLETED`. Entre el inicio y el fin del step transcurrieron aproximadamente 96 segundos.
+
+![Step finalizado](docs/evidencias/06_pipeline_completed.png)
+
+### 07. Lote publicado en PostgreSQL
+
+La consulta a `public.lotes` muestra `IRA_2024_SE26.csv` en estado `PUBLISHED` con su identificador de publicación.
+
+![Lote publicado en PostgreSQL](docs/evidencias/07_lote_published.png)
+
+### 08. Conteos de Serving
+
+PostgreSQL muestra 36.861 registros Gold, 69 predicciones, 84 distritos históricos, 497 registros temporales, un lote procesado y una evaluación.
+
+![Conteos de Serving](docs/evidencias/08_resultados_gold.png)
+
+### 09. Evaluación del modelo y persistencia
+
+La consulta muestra RMSE, MAE y R² de 12,5593, 7,2138 y 0,6168 para Random Forest y de 14,1697, 7,8341 y 0,5123 para persistencia.
+
+![Evaluación del modelo y persistencia](docs/evidencias/09_metricas_random_forest.png)
+
+### 10. Predicciones para 2024 SE 27
+
+La consulta muestra una muestra de diez pronósticos por UBIGEO. Los campos de casos reales y residuos están vacíos para esa emisión.
+
+![Predicciones para 2024 SE 27](docs/evidencias/10_predicciones_se27.png)
+
+### 11. Inventario en Amazon S3
+
+El listado muestra los prefijos de Bronze, referencias, control, resultados y corridas en el entorno de IRA.
+
+![Inventario en Amazon S3](docs/evidencias/11_prefijos_s3.png)
+
+### 12. Visualización en Power BI
+
+El informe muestra 69 distritos pronosticados para la SE 27, un lote publicado y la comparación de RMSE de Random Forest y persistencia.
+
+![Visualización en Power BI](docs/evidencias/12_dashboard_powerbi_se27.png)
