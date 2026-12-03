@@ -700,3 +700,258 @@ El listado muestra los prefijos de Bronze, referencias, control, resultados y co
 El informe muestra 69 distritos pronosticados para la SE 27, un lote publicado y la comparación de RMSE de Random Forest y persistencia.
 
 ![Visualización en Power BI](docs/evidencias/12_dashboard_powerbi_se27.png)
+
+---
+
+## Demostración en vivo del pipeline automatizado IRA V2
+
+Esta sesión está reservada para validar **S3 → Lambda → EMR → PostgreSQL → Power BI** a partir de una carga directa nueva. Las 12 evidencias anteriores corresponden al **replay** del lote histórico de SE 26 y su pronóstico para SE 27. En esta demostración el lote de entrada será **sintético**, para SE 27, y el pronóstico será para SE 28.
+
+### 1. Requisitos previos
+
+- Abrir AWS CloudShell en `us-east-1`, con permisos para consultar RDS, EMR, Lambda, CloudWatch Logs y S3, registrar steps, configurar la terminación automática y cargar el CSV autorizado.
+- Confirmar que RDS `bigdata-postgres` esté `available`. Si está detenido, seguir [Reactivar para una sesión](#reactivar-para-una-sesión).
+- Conectar Client VPN y abrir pgAdmin conectado a `ira_evento_v1`. Abrir el dashboard existente en Power BI con el pronóstico histórico de 2024 SE 27 preparado. Conservar una copia de visualización histórica antes de actualizar.
+- Coordinar una ventana exclusiva. Pausar las cargas reales desde el respaldo hasta la recuperación. Si el entorno ya contiene hechos de 2024 SE 27 o un lote posterior al corte histórico previsto, resolver la discrepancia antes de preparar la demostración.
+
+```bash
+export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
+aws rds describe-db-instances --db-instance-identifier bigdata-postgres \
+  --region us-east-1 --query 'DBInstances[0].DBInstanceStatus' --output text
+```
+
+### 2. Preparación del clúster EMR
+
+En la consola de EMR, clonar el último clúster exitoso y desactivar la copia de steps anteriores. Conservar subred, grupos de seguridad, roles IAM, configuración de seguridad y argumentos del bootstrap de ese clúster. Confirmar esta configuración antes de crearlo:
+
+| Campo | Valor |
+|---|---|
+| Nombre | `bigdata-lalibertad-emr-r6` |
+| Release y aplicaciones | `emr-7.14.0`, Hadoop 3.4.2 y Spark 3.5.8 |
+| Instancias | 1 nodo principal `m5.xlarge` y 1 nodo core `m5.xlarge` |
+| Perfil de instancia | `BigDataIraEventoEMR` |
+| Etiqueta | `Proyecto=BigDataLaLibertad` |
+| Bootstrap | `s3://sistema-predictivo-bigdata-lalibertad/scripts/ira-evento-v1/bootstrap_ira_evento.sh` |
+| Argumentos posicionales | `us-east-1`, DNS de RDS, usuario efectivo del driver y puerto conservado del clúster anterior |
+
+El [bootstrap](scripts/ira-evento-v1/bootstrap_ira_evento.sh) configura el venv, obtiene el secreto privado y valida conectividad con PostgreSQL. [Clonación en EMR](https://docs.aws.amazon.com/emr/latest/ManagementGuide/clone-console.html) · [Versiones de EMR 7.14.0](https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-7140-release.html)
+
+En la misma terminal CloudShell, obtener el ID nuevo. La asignación solo es válida si hay un único clúster activo con el nombre esperado y está en `WAITING`. Si el comando falla, resolver el estado o la ambigüedad antes de continuar.
+
+```bash
+set -o pipefail
+CLUSTER_ID="$(
+  aws emr list-clusters --region us-east-1 \
+    --cluster-states STARTING BOOTSTRAPPING RUNNING WAITING \
+    --query "Clusters[?Name=='bigdata-lalibertad-emr-r6'].{id:Id,state:Status.State}" \
+    --output json |
+  jq -er 'if length == 1 and .[0].state == "WAITING" then .[0].id else error("Se requiere un único clúster activo en WAITING") end'
+)"
+: "${CLUSTER_ID:?Obtén el clúster en WAITING antes de continuar}"
+aws emr describe-cluster --cluster-id "$CLUSTER_ID" --region us-east-1 \
+  --query 'Cluster.{Name:Name,State:Status.State,Release:ReleaseLabel,Profile:Ec2InstanceAttributes.IamInstanceProfile,Tags:Tags}'
+aws emr list-instance-groups --cluster-id "$CLUSTER_ID" --region us-east-1 \
+  --query 'InstanceGroups[].{Role:InstanceGroupType,Type:InstanceType,Count:RequestedInstanceCount}'
+aws emr list-bootstrap-actions --cluster-id "$CLUSTER_ID" --region us-east-1
+```
+
+### 3. Habilitar la semana epidemiológica 27
+
+El bootstrap deja el límite en 26 y el driver V2 lee el archivo privado en el primario. Este step administrativo reproduce el procedimiento con `command-runner.jar`. Conserva los permisos del archivo porque escribe en el mismo archivo, deja intacto `IRA_EVENT_FIRST_WEEK` y muestra exclusivamente el límite. El comando se reconstruyó a partir del contrato del bootstrap y del driver. [Referencia de command-runner.jar](https://docs.aws.amazon.com/emr/latest/ReleaseGuide/emr-commandrunner.html)
+
+```bash
+: "${CLUSTER_ID:?Falta el ID nuevo}"
+STEP_JSON="$(python3 - <<'PY'
+import json
+
+script = r"""
+set -eu
+sudo -n python3 - <<'CONFIG_PY'
+from pathlib import Path
+import os
+import re
+
+path = Path("/etc/sistema-predictivo/ira-evento-v1.env")
+with path.open("r+b") as config:
+    before = config.read()
+    after, count = re.subn(
+        rb"(?m)^IRA_EVENT_MAX_WEEK_2024=(?:'26'|'27'|26|27)(?=\r?$)",
+        b"IRA_EVENT_MAX_WEEK_2024='27'",
+        before,
+    )
+    if count != 1:
+        raise SystemExit("No se encontró una única línea de límite válida.")
+    if after != before:
+        config.seek(0)
+        config.write(after)
+        config.truncate()
+        config.flush()
+        os.fsync(config.fileno())
+print("IRA_EVENT_MAX_WEEK_2024=27")
+CONFIG_PY
+"""
+print(json.dumps([{
+    "Name": "CONFIGURACION-DEMO-SE27",
+    "Type": "CUSTOM_JAR",
+    "ActionOnFailure": "CONTINUE",
+    "Jar": "command-runner.jar",
+    "Args": ["bash", "-c", script],
+}]))
+PY
+)"
+CONFIG_STEP_ID="$(aws emr add-steps --cluster-id "$CLUSTER_ID" --region us-east-1 \
+  --steps "$STEP_JSON" --query 'StepIds[0]' --output text)"
+aws emr wait step-complete --cluster-id "$CLUSTER_ID" --step-id "$CONFIG_STEP_ID" --region us-east-1
+aws emr list-steps --cluster-id "$CLUSTER_ID" --region us-east-1 \
+  --query "Steps[?Id=='$CONFIG_STEP_ID'].{Id:Id,Nombre:Name,Estado:Status.State}" --output table
+```
+
+Resultado esperado: `CONFIGURACION-DEMO-SE27` en `COMPLETED`. Este step prepara el entorno y no carga datos. Si falla, consultar su estado y sus logs antes de enviar el CSV. Evitar mostrar el contenido completo de `ira-evento-v1.env`.
+
+### 4. Política de terminación automática
+
+```bash
+aws emr put-auto-termination-policy --cluster-id "$CLUSTER_ID" --auto-termination-policy IdleTimeout=21600 --region us-east-1
+aws emr get-auto-termination-policy --cluster-id "$CLUSTER_ID" --region us-east-1
+```
+
+`21600` segundos equivalen a seis horas de inactividad. Mientras el clúster esté activo sigue generando costos. [Terminación automática de EMR](https://docs.aws.amazon.com/emr/latest/ManagementGuide/emr-auto-termination-policy.html)
+
+### 5. Verificar Lambda y S3 sin ejecutar la ingesta
+
+```bash
+aws lambda get-function-configuration --function-name bigdata-trigger-pipeline-ira \
+  --region us-east-1 \
+  --query '{State:State,Update:LastUpdateStatus,Handler:Handler,CodeSha256:CodeSha256,Bucket:Environment.Variables.S3_BUCKET,Input:Environment.Variables.IRA_INPUT_PREFIX,Cluster:Environment.Variables.EMR_CLUSTER_NAME,Project:Environment.Variables.EMR_PROJECT_TAG_VALUE,Prefix:Environment.Variables.EMR_SCRIPTS_PREFIX}'
+aws s3api get-bucket-notification-configuration \
+  --bucket sistema-predictivo-bigdata-lalibertad --region us-east-1 \
+  --query 'LambdaFunctionConfigurations[].{Lambda:LambdaFunctionArn,Events:Events,Rules:Filter.Key.FilterRules}'
+aws s3 ls s3://sistema-predictivo-bigdata-lalibertad/scripts/ira-evento-v2/ --region us-east-1
+```
+
+Confirmar Lambda activa y actualización exitosa, handler `lambda_function.lambda_handler`, y la notificación a esa función con evento `s3:ObjectCreated:*`, prefijo `entrada/ira/` y sufijo `.csv`. Si apunta a un alias, comprobar la versión de código de ese alias. El prefijo de scripts efectivo está fijado en [lambda_function.py](lambda_function.py) como `scripts/ira-evento-v2`. Un valor de entorno `Prefix` vacío por sí solo no impide el despacho V2. Si es necesario identificar el ZIP desplegado, comparar `CodeSha256` con `openssl dgst -sha256 -binary scripts/ira-evento-v2/lambda.zip | openssl base64 -A` desde la raíz del repositorio.
+
+### 6. Respaldo previo a la demostración
+
+1. En pgAdmin, clic derecho sobre `ira_evento_v1` → **Backup…** → formato **Custom**. Guardar `ira_evento_v1_antes_demo.backup` en almacenamiento privado, con esquema y datos completos. Confirmar proceso exitoso y archivo legible. Guardar también los conteos de la sección 10, el lote histórico con su `published_run_id` y los conteos por semana. Una restauración de prueba en una base vacía es la comprobación de que el respaldo sirve para recuperar. [Restauración Custom en pgAdmin](https://www.pgadmin.org/docs/pgadmin4/latest/restore_dialog.html)
+2. Antes de cargar, verificar versionado `Enabled` y guardar ambos inventarios. El primero cubre la referencia, Bronze y salidas. El segundo comprueba por separado la clave de entrada, que está fuera de `ira-evento-v1/`.
+
+```bash
+aws s3api get-bucket-versioning --bucket sistema-predictivo-bigdata-lalibertad --region us-east-1 --query Status --output text
+aws s3api list-object-versions --bucket sistema-predictivo-bigdata-lalibertad --prefix ira-evento-v1/ --region us-east-1 --output json > ~/inventario_s3_antes_demo.json
+aws s3api list-object-versions \
+  --bucket sistema-predictivo-bigdata-lalibertad \
+  --prefix entrada/ira/IRA_2024_SE27_SINTETICO_DEMO.csv \
+  --region us-east-1 --output json > ~/inventario_entrada_antes_demo.json
+```
+
+Registrar `Key`, `VersionId`, `IsLatest` y marcadores de borrado cuando existan. La clave exacta de entrada debe estar libre para esta primera carga. Guardar los inventarios con la evidencia privada.
+
+> [!IMPORTANT]
+> La corrida incorpora el lote sintético a la base compartida de IRA. Las corridas futuras reconstruyen el histórico con los lotes en `PUBLISHED`. S3 separa los artefactos por corrida, mientras PostgreSQL publica en las mismas tablas. Un respaldo sirve para recuperar y requiere verificación. Mantener pausadas las ingestas reales hasta completar el procedimiento de la sección 12.
+
+### 7. Dataset sintético de demostración
+
+Usar el archivo local `data/lotes_demo/presentacion/IRA_2024_SE27_SINTETICO_DEMO.csv` y conservar como documentación el `manifiesto_IRA_2024_SE27_SINTETICO_DEMO.json` de esa carpeta. El CSV usa los 14 encabezados del [contrato semanal](#contrato-del-csv-semanal-ira), UTF-8 sin BOM y punto y coma. Tiene **69 registros y 69 distritos**, **1.788 casos sintéticos de IRA en menores de cinco años**, y una sola semana, **2024 SE 27**.
+
+El generador tomó los encabezados y datos geográficos del lote histórico SE 26, filtró distritos observados también en SE 25 y simuló los conteos con semilla `202427`, sin usar los conteos reales como entrada. Las defunciones sintéticas se fijaron en cero. El manifiesto registra cobertura climática local completa para SE 25–27 y la aceptación por el validador con límite 27.
+
+En CloudShell, elegir **Actions → Upload file**, seleccionar el CSV local y confirmar que quede en `$HOME`. Transferirlo a CloudShell todavía no activa el bucket de ingesta. Mantener el manifiesto fuera de `entrada/ira/`. Comprobar los bytes antes de la carga:
+
+```bash
+printf '%s  %s\n' \
+  c05993d62d898dabaf0bca1fb9c1c4c368cd8bd9d03c4249bc57d2bb752fa669 \
+  "$HOME/IRA_2024_SE27_SINTETICO_DEMO.csv" | sha256sum -c -
+```
+
+### 8. Comando principal de ingesta en vivo
+
+Ejecutar este comando únicamente frente al docente, después de las verificaciones y el respaldo. La carga directa deberá producir la notificación de S3, la invocación de Lambda y un step de EMR. Guardar el `VersionId` devuelto. La condición protege la clave de una sobrescritura.
+
+```bash
+aws s3api put-object \
+  --region us-east-1 \
+  --bucket sistema-predictivo-bigdata-lalibertad \
+  --key entrada/ira/IRA_2024_SE27_SINTETICO_DEMO.csv \
+  --body "$HOME/IRA_2024_SE27_SINTETICO_DEMO.csv" \
+  --content-type text/csv \
+  --if-none-match '*'
+```
+
+### 9. Monitorización del evento y el procesamiento
+
+```bash
+aws logs tail /aws/lambda/bigdata-trigger-pipeline-ira --since 10m --region us-east-1
+aws emr list-steps --cluster-id "$CLUSTER_ID" --region us-east-1 \
+  --query 'Steps[].{Id:Id,Nombre:Name,Estado:Status.State}' --output table
+read -r -p 'StepId del procesamiento indicado por Lambda: ' STEP_ID
+aws emr describe-step --cluster-id "$CLUSTER_ID" --step-id "$STEP_ID" --region us-east-1 \
+  --query 'Step.{Name:Name,Status:Status}' --output json
+```
+
+Correlacionar el `step` y `run` del log de Lambda con el step `ira-<run_id>`. `CONFIGURACION-DEMO-SE27` es el step administrativo. `PENDING` indica que espera recursos o turno, `RUNNING` que se está ejecutando, `COMPLETED` que EMR recibió una salida exitosa y `FAILED` que hay que consultar el motivo y los logs de ese step. La publicación se confirma aparte en PostgreSQL. Si falta el step, revisar la notificación, los permisos y los logs. Una invocación manual serviría para otro diagnóstico y no acredita esta prueba de ingesta automática.
+
+### 10. Verificación en PostgreSQL
+
+Ejecutar desde el Query Tool de pgAdmin conectado a `ira_evento_v1`. Estas consultas también sirven para registrar la línea base y verificar la recuperación. `published_run_id` se añade mediante la [migración de IRA](infra/ira_evento_postgres.sql).
+
+```sql
+SELECT file_name, file_hash AS sha256, batch_id, published_run_id AS run_id, status
+FROM public.lotes
+WHERE file_hash = 'c05993d62d898dabaf0bca1fb9c1c4c368cd8bd9d03c4249bc57d2bb752fa669';
+
+SELECT ano, semana_epidemiologica, count(*) AS filas_gold,
+       count(DISTINCT ubigeo) AS distritos,
+       sum(ira_total_menores_5) AS casos_ira_observados
+FROM public.fact_vigilancia_clima
+WHERE ano = 2024 AND semana_epidemiologica IN (26, 27)
+GROUP BY ano, semana_epidemiologica ORDER BY semana_epidemiologica;
+
+SELECT ano, semana_epidemiologica, count(*) AS pronosticos,
+       round(sum(prediccion_casos), 2) AS total_pronosticado
+FROM public.predicciones_vigilancia
+WHERE ano = 2024 AND semana_epidemiologica IN (27, 28)
+GROUP BY ano, semana_epidemiologica ORDER BY semana_epidemiologica;
+
+SELECT m.run_id, m.modelo, m.rmse, m.mae, m.r2,
+       m.baseline_rmse, m.baseline_mae, m.baseline_r2
+FROM public.metricas_evaluacion AS m
+JOIN public.lotes AS l ON l.published_run_id = m.run_id
+WHERE l.status = 'PUBLISHED'
+  AND l.file_hash = 'c05993d62d898dabaf0bca1fb9c1c4c368cd8bd9d03c4249bc57d2bb752fa669';
+
+SELECT 'dim_ubigeo' AS tabla, count(*) AS filas FROM public.dim_ubigeo
+UNION ALL SELECT 'dim_tiempo', count(*) FROM public.dim_tiempo
+UNION ALL SELECT 'fact_vigilancia_clima', count(*) FROM public.fact_vigilancia_clima
+UNION ALL SELECT 'predicciones_vigilancia', count(*) FROM public.predicciones_vigilancia
+UNION ALL SELECT 'lotes', count(*) FROM public.lotes
+UNION ALL SELECT 'metricas_evaluacion', count(*) FROM public.metricas_evaluacion;
+```
+
+Se espera exactamente un lote para el hash con `PUBLISHED` y el mismo `run_id` de Lambda. Para SE 27 deben aparecer 69 distritos y 1.788 casos sintéticos. Anotar el conteo efectivo de predicciones SE 28 y las métricas devueltas. Los 69 distritos del CSV son candidatos, no un conteo ya observado de pronósticos. La tabla de predicciones se verifica por semana objetivo porque carece de columna `run_id`.
+
+### 11. Visualización en Power BI
+
+Tras confirmar la publicación, pulsar **Actualizar** manualmente en la copia de trabajo del dashboard. Seleccionar **año 2024 y semana objetivo 28** en Predicciones. Rotular la vista como **escenario sintético, entrada SE 27 → pronóstico SE 28** y comparar el conteo con SQL. Si se muestra Vigilancia para SE 27, identificar sus observaciones como simuladas. Para métricas, verificar que el origen muestre el `published_run_id` de la demo. Mostrar por separado la captura histórica del pronóstico SE 27 generado desde el lote histórico SE 26.
+
+### 12. Cierre y recuperación del estado histórico
+
+1. **Cerrar la evidencia.** Guardar el `VersionId`, los IDs de clúster y step de esta sesión, el `run_id`, el estado `COMPLETED`, la fila `PUBLISHED`, las consultas y el dashboard filtrado. Inspeccionar los artefactos con el [monitoreo S3 de la sección 7](#comando-principal-de-ingesta-y-verificación). Si falla una etapa, conservar el mensaje y el estado del lote. Ante `PreconditionFailed`, identificar la versión y el step existentes. Evitar reintentos ciegos, sobrescrituras o renombrar el mismo CSV para volver a enviarlo.
+2. **Congelar la entrada.** Mantener en pausa entregas reales y sintéticas. Guardar la configuración vigente de notificaciones y suspender temporalmente la regla IRA en una ventana autorizada. Esperar a que no queden steps de IRA en curso ni reintentos pendientes, y bloquear antes de reabrir la lectura por EMR de la clave sintética exacta mediante una denegación acotada de `s3:GetObjectVersion` en su rol. Así se conserva la versión para auditoría y un evento sintético tardío no vuelve a publicar. Registrar el cambio para el operador.
+3. **PostgreSQL.** Conservar un segundo backup Custom de la base tras la demo. Restaurar el backup anterior en una base vacía, por ejemplo `ira_evento_v1_restaurada`, desde pgAdmin con **Create database** y **Clean before restore** desactivados. Comprobar esquemas, permisos del worker y del lector, secuencias, lote histórico, métricas y conteos contra la línea base. Verificar que el hash sintético, los hechos SE 27, los pronósticos SE 28 y la evaluación de la demo estén ausentes si estaban ausentes en esa línea base. La evaluación se registra antes de la transacción de Serving, así que revisar métricas y auditoría incluso tras un step fallido. El V2 espera el nombre literal `ira_evento_v1`. Si se autoriza el retorno al servicio, cerrar las conexiones a ambas bases, conectar a `postgres` como administrador y ejecutar estos cambios de nombre bajo la pausa de ingesta, comprobando cada resultado. Usar nombres libres y conservar la base de la demo:
+
+   ```sql
+   ALTER DATABASE ira_evento_v1 RENAME TO ira_evento_v1_demo_archivada;
+   ALTER DATABASE ira_evento_v1_restaurada RENAME TO ira_evento_v1;
+   ```
+
+   Si se ejecutó el primer cambio y falla el segundo, con la entrada aún suspendida y el nombre canónico libre, revertir con `ALTER DATABASE ira_evento_v1_demo_archivada RENAME TO ira_evento_v1;`. Esa reversión devuelve la base con la demo y mantiene pendiente la recuperación histórica. Tras un cambio exitoso, reconectar pgAdmin y comprobar la línea base bajo el nombre canónico antes de refrescar Power BI.
+4. **S3.** Repetir los dos inventarios de la sección 6 con nombres de salida `inventario_s3_despues_demo.json` e `inventario_entrada_despues_demo.json`. Comparar pares `Key`/`VersionId` y marcadores con los archivos previos. Deben permanecer las referencias y los artefactos históricos. Identificar las adiciones de la demo en la clave de entrada, Bronze por hash y los prefijos de corrida, control y métricas por `run_id`. Conservar estas versiones como evidencia y excluirlas de las referencias operativas. Al restaurar PostgreSQL, el Bronze sintético queda fuera de la lista de lotes `PUBLISHED` que usa V2 para reconstruir el histórico. Verificar las versiones históricas con `head-object` usando los valores registrados:
+
+   ```bash
+   aws s3api head-object --bucket sistema-predictivo-bigdata-lalibertad \
+     --key "$HISTORICAL_KEY" --version-id "$HISTORICAL_VERSION_ID" --region us-east-1
+   ```
+
+   Si hubo una modificación histórica inesperada, mantener la pausa. Recuperar la versión registrada primero en una ruta de revisión fuera de la entrada y de las referencias activas, mediante una copia versionada autorizada. Comparar sus bytes o checksum con el esperado. Cualquier cambio de la versión visible de una referencia requiere aprobación y verificación independiente. Evitar borrados masivos, eliminación de versiones o restauración indiscriminada del bucket.
+5. **Volver a operar o apagar.** Reanudar ingestas reales solo después de comprobar la base restaurada, las versiones históricas S3, la exclusión de la entrada sintética y la configuración de notificaciones. Volver a validar el corte autorizado para la siguiente carga real. Si termina la sesión, seguir [Apagado de servicios](#apagado-de-servicios) con el ID del clúster de hoy. Conservar los backups, inventarios y evidencias. La carga directa y la recuperación quedan pendientes de validar en el entorno de presentación.
